@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -27,37 +28,73 @@ def tcp_probe(host, port, timeout=3.0):
         return False, None
 
 
-def build_rtsp_url(dvr, canal):
+def build_rtsp_url(dvr, canal, subtype=1):
     host = str(dvr.get('host') or '').strip()
     port = int(dvr.get('porta_rtsp') or 554)
-    user = str(dvr.get('usuario') or 'admin').strip()
-    pwd = str(dvr.get('senha') or '').strip()
+    user = urllib.parse.quote(str(dvr.get('usuario') or 'admin').strip(), safe='')
+    pwd = urllib.parse.quote(str(dvr.get('senha') or ''), safe='')
     fab = str(dvr.get('fabricante') or 'Intelbras').lower()
     auth = f"{user}:{pwd}@" if user else ""
     if 'hik' in fab:
-        ch_code = int(canal) * 100 + 2
+        ch_code = int(canal) * 100 + (2 if subtype == 1 else 1)
         return f"rtsp://{auth}{host}:{port}/Streaming/Channels/{ch_code}"
-    return f"rtsp://{auth}{host}:{port}/cam/realmonitor?channel={int(canal)}&subtype=1"
+    return f"rtsp://{auth}{host}:{port}/cam/realmonitor?channel={int(canal)}&subtype={int(subtype)}"
+
+
+def capture_http_snapshot_b64(dvr, canal):
+    host = str(dvr.get('host') or '').strip()
+    user = str(dvr.get('usuario') or 'admin').strip()
+    pwd = str(dvr.get('senha') or '')
+    porta_http = int(dvr.get('porta_http') or 80)
+    fab = str(dvr.get('fabricante') or 'Intelbras').lower()
+    if not host or not pwd:
+        return None
+    base = f"http://{host}:{porta_http}"
+    mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+    mgr.add_password(None, base, user, pwd)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPDigestAuthHandler(mgr),
+        urllib.request.HTTPBasicAuthHandler(mgr),
+    )
+    path = f"/ISAPI/Streaming/channels/{int(canal)}02/picture" if 'hik' in fab else f"/cgi-bin/snapshot.cgi?channel={int(canal)}"
+    try:
+        req = urllib.request.Request(f"{base}{path}", headers={'User-Agent': 'GuruinfoCFTVMonitor/1.0'})
+        with opener.open(req, timeout=3.5) as resp:
+            raw = resp.read()
+        if raw and len(raw) > 500 and raw[:2] == b'\xff\xd8':
+            return base64.b64encode(raw).decode('ascii')
+    except Exception:
+        pass
+    return None
 
 
 def capture_snapshot_b64(dvr, canal):
-    rtsp_url = build_rtsp_url(dvr, canal)
-    tmp_jpg = f"/tmp/snap_{canal}.jpg"
-    try:
-        proc = subprocess.run(
-            [
-                'ffmpeg', '-y', '-rtsp_transport', 'tcp',
-                '-i', rtsp_url, '-frames:v', '1', '-q:v', '6',
-                '-vf', 'scale=480:-1', tmp_jpg,
-            ],
-            capture_output=True,
-            timeout=6,
-        )
-        if proc.returncode == 0 and os.path.isfile(tmp_jpg) and os.path.getsize(tmp_jpg) > 300:
-            with open(tmp_jpg, 'rb') as f:
-                return base64.b64encode(f.read()).decode('ascii')
-    except Exception:
-        pass
+    b64_http = capture_http_snapshot_b64(dvr, canal)
+    if b64_http:
+        return b64_http
+
+    last_err = ''
+    for subtype in (1, 0):
+        rtsp_url = build_rtsp_url(dvr, canal, subtype=subtype)
+        tmp_jpg = f"/tmp/snap_{canal}.jpg"
+        try:
+            proc = subprocess.run(
+                [
+                    'ffmpeg', '-y', '-rtsp_transport', 'tcp',
+                    '-i', rtsp_url, '-frames:v', '1', '-q:v', '6',
+                    '-vf', 'scale=480:-1', tmp_jpg,
+                ],
+                capture_output=True,
+                timeout=7,
+            )
+            if proc.returncode == 0 and os.path.isfile(tmp_jpg) and os.path.getsize(tmp_jpg) > 300:
+                with open(tmp_jpg, 'rb') as f:
+                    return base64.b64encode(f.read()).decode('ascii')
+            last_err = (proc.stderr or b'').decode('utf-8', errors='ignore').strip().splitlines()[-1:] or ['erro ffmpeg']
+        except Exception as ex:
+            last_err = [str(ex)]
+    if int(canal) == 1 and last_err:
+        print(f"[Guruinfo CFTV Monitor] Aviso snapshot {dvr.get('nome')} CAM {canal}: {last_err[0][:140]}")
     return None
 
 
@@ -164,11 +201,14 @@ def main():
                 hdd_info = None
                 if ok:
                     hdd_info = probe_hdd_http(dvr)
-                if ok and do_snaps and dvr.get('senha') is not None:
+                if ok and do_snaps:
+                    if not dvr.get('senha'):
+                        print(f"[Guruinfo CFTV Monitor] Aviso {dvr.get('nome')}: senha vazia na configuracao do Add-on, snapshots podem falhar.")
                     for ch in range(1, min(canais, 8) + 1):
                         b64 = capture_snapshot_b64(dvr, ch)
                         if b64:
                             snaps[str(ch)] = b64
+                    print(f"[Guruinfo CFTV Monitor] {dvr.get('nome')} ({host}): {len(snaps)}/{min(canais, 8)} snapshots capturados | HD: {(hdd_info or {}).get('hd_total_gb') or '-'}GB")
 
                 results.append({
                     'id': dvr.get('id') or f"ha_{host.replace('.', '_')}",
