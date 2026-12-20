@@ -1,0 +1,45 @@
+name: "Guruinfo CFTV Monitor"
+version: "1.0.0"
+slug: "guruinfo_cftv_monitor"
+description: "Monitora DVRs e Câmeras IP na rede interna da loja (mesmo em CGNAT) sem precisar abrir portas."
+url: "https://github.com/guruinfo1985/guruinfo-cftv-addon"
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: application
+boot: auto
+init: false
+host_network: true
+options:
+  server_url: "https://suporte.guruinfo.com.br/api/cftv/ingest"
+  cliente: "Guruinfo TI"
+  intervalo_segundos: 30
+  capturar_snapshots: true
+  dvrs:
+    - id: "dvr_loja_01"
+      nome: "DVR Principal"
+      fabricante: "Intelbras"
+      host: "192.168.1.250"
+      porta_servico: 37777
+      porta_rtsp: 554
+      porta_http: 80
+      canais: 8
+      usuario: "admin"
+      senha: ""
+schema:
+  server_url: str
+  cliente: str
+  intervalo_segundos: int(10,300)
+  capturar_snapshots: bool
+  dvrs:
+    - id: str?
+      nome: str
+      fabricante: str?
+      host: str
+      porta_servico: int?
+      porta_rtsp: int?
+      porta_http: int?
+      canais: int?
+      usuario: str?
+      senha: password?
