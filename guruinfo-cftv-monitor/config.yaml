@@ -1,5 +1,5 @@
 name: "Guruinfo CFTV Monitor"
-version: "1.0.1"
+version: "1.0.2"
 slug: "guruinfo_cftv_monitor"
 description: "Monitora DVRs e Câmeras IP na rede interna da loja (mesmo em CGNAT) sem precisar abrir portas."
 url: "https://github.com/guruinfo1985/guruinfo-suporte"

@@ -107,66 +107,80 @@ def probe_hdd_http(dvr):
     if not host or not pwd:
         return None
 
-    base = f"http://{host}:{porta_http}"
-    mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-    mgr.add_password(None, base, user, pwd)
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPDigestAuthHandler(mgr),
-        urllib.request.HTTPBasicAuthHandler(mgr),
-    )
+    ports_to_try = [porta_http]
+    if porta_http == 80:
+        ports_to_try.extend([8080, 8081])
 
-    try:
-        if 'hik' in fab:
-            req = urllib.request.Request(f"{base}/ISAPI/ContentMgmt/Storage/hdd", headers={'User-Agent': 'GuruinfoCFTVMonitor/1.0'})
-            with opener.open(req, timeout=3.5) as resp:
-                xml_txt = resp.read().decode('utf-8', errors='ignore')
-            root = ET.fromstring(xml_txt)
-            total_mb = 0.0
-            free_mb = 0.0
-            bad_state = False
-            for hdd in root.iter():
-                if hdd.tag.endswith('hdd'):
-                    cap = next((float(c.text) for c in hdd if c.tag.endswith('capacity') and c.text), 0.0)
-                    fre = next((float(c.text) for c in hdd if c.tag.endswith('freeSpace') and c.text), 0.0)
-                    st = next((str(c.text).lower() for c in hdd if c.tag.endswith('status') and c.text), 'ok')
-                    total_mb += cap
-                    free_mb += fre
-                    if st not in ('ok', 'normal', 'idle', 'sleep', 'formatting'):
-                        bad_state = True
-            if total_mb > 0:
-                total_gb = round(total_mb / 1024.0, 1)
-                used_gb = round(max(0.0, total_mb - free_mb) / 1024.0, 1)
-                pct = min(100, max(0, int(round((used_gb / total_gb) * 100)))) if total_gb > 0 else 0
-                return {'hd_total_gb': total_gb, 'hd_usado_gb': used_gb, 'hd_pct': pct, 'hd_status': 'Erro HD' if bad_state else 'OK'}
-        else:
-            req = urllib.request.Request(f"{base}/cgi-bin/storageDevice.cgi?action=getDeviceAllInfo", headers={'User-Agent': 'GuruinfoCFTVMonitor/1.0'})
-            with opener.open(req, timeout=3.5) as resp:
-                txt = resp.read().decode('utf-8', errors='ignore')
-            total_b = 0.0
-            used_b = 0.0
-            states = []
-            for line in txt.splitlines():
-                if '.TotalBytes=' in line:
+    last_err = ''
+    for p_http in ports_to_try:
+        base = f"http://{host}:{p_http}"
+        mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+        mgr.add_password(None, base, user, pwd)
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPDigestAuthHandler(mgr),
+            urllib.request.HTTPBasicAuthHandler(mgr),
+        )
+        try:
+            if 'hik' in fab:
+                req = urllib.request.Request(f"{base}/ISAPI/ContentMgmt/Storage/hdd", headers={'User-Agent': 'GuruinfoCFTVMonitor/1.0'})
+                with opener.open(req, timeout=3.0) as resp:
+                    xml_txt = resp.read().decode('utf-8', errors='ignore')
+                root = ET.fromstring(xml_txt)
+                total_mb = 0.0
+                free_mb = 0.0
+                bad_state = False
+                for hdd in root.iter():
+                    if hdd.tag.endswith('hdd'):
+                        cap = next((float(c.text) for c in hdd if c.tag.endswith('capacity') and c.text), 0.0)
+                        fre = next((float(c.text) for c in hdd if c.tag.endswith('freeSpace') and c.text), 0.0)
+                        st = next((str(c.text).lower() for c in hdd if c.tag.endswith('status') and c.text), 'ok')
+                        total_mb += cap
+                        free_mb += fre
+                        if st not in ('ok', 'normal', 'idle', 'sleep', 'formatting'):
+                            bad_state = True
+                if total_mb > 0:
+                    total_gb = round(total_mb / 1024.0, 1)
+                    used_gb = round(max(0.0, total_mb - free_mb) / 1024.0, 1)
+                    pct = min(100, max(0, int(round((used_gb / total_gb) * 100)))) if total_gb > 0 else 0
+                    return {'hd_total_gb': total_gb, 'hd_usado_gb': used_gb, 'hd_pct': pct, 'hd_status': 'Erro HD' if bad_state else 'OK'}
+            else:
+                for cgi_path in (
+                    '/cgi-bin/storageDevice.cgi?action=getDeviceAllInfo',
+                    '/cgi-bin/storageDevice.cgi?action=factory.getCollect',
+                ):
                     try:
-                        total_b += float(line.split('=', 1)[1].strip())
-                    except Exception:
-                        pass
-                elif '.UsedBytes=' in line:
-                    try:
-                        used_b += float(line.split('=', 1)[1].strip())
-                    except Exception:
-                        pass
-                elif '.State=' in line:
-                    states.append(line.split('=', 1)[1].strip().lower())
-            if total_b > 0:
-                gb_div = 1024.0 ** 3
-                total_gb = round(total_b / gb_div, 1)
-                used_gb = round(used_b / gb_div, 1)
-                pct = min(100, max(0, int(round((used_gb / total_gb) * 100)))) if total_gb > 0 else 0
-                bad_state = any(s in ('error', 'offline', 'noexist', 'fault') for s in states)
-                return {'hd_total_gb': total_gb, 'hd_usado_gb': used_gb, 'hd_pct': pct, 'hd_status': 'Erro HD' if bad_state else 'OK'}
-    except Exception:
-        pass
+                        req = urllib.request.Request(f"{base}{cgi_path}", headers={'User-Agent': 'GuruinfoCFTVMonitor/1.0'})
+                        with opener.open(req, timeout=3.0) as resp:
+                            txt = resp.read().decode('utf-8', errors='ignore')
+                        total_b = 0.0
+                        used_b = 0.0
+                        states = []
+                        for line in txt.splitlines():
+                            if '.TotalBytes=' in line:
+                                try:
+                                    total_b += float(line.split('=', 1)[1].strip())
+                                except Exception:
+                                    pass
+                            elif '.UsedBytes=' in line:
+                                try:
+                                    used_b += float(line.split('=', 1)[1].strip())
+                                except Exception:
+                                    pass
+                            elif '.State=' in line:
+                                states.append(line.split('=', 1)[1].strip().lower())
+                        if total_b > 0:
+                            gb_div = 1024.0 ** 3
+                            total_gb = round(total_b / gb_div, 1)
+                            used_gb = round(used_b / gb_div, 1)
+                            pct = min(100, max(0, int(round((used_gb / total_gb) * 100)))) if total_gb > 0 else 0
+                            bad_state = any(s in ('error', 'offline', 'noexist', 'fault') for s in states)
+                            return {'hd_total_gb': total_gb, 'hd_usado_gb': used_gb, 'hd_pct': pct, 'hd_status': 'Erro HD' if bad_state else 'OK'}
+                    except Exception as e2:
+                        last_err = f"porta {p_http} {cgi_path}: {e2}"
+        except Exception as e1:
+            last_err = f"porta {p_http}: {e1}"
+    if last_err:
+        print(f"[Guruinfo CFTV Monitor] Aviso leitura HD {dvr.get('nome')}: {last_err[:140]}")
     return None
 
 
